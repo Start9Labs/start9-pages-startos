@@ -9,7 +9,7 @@
 > upstream documentation is accurate and fully applicable — see the
 > Documentation section of `instructions.md` for links.
 
-Start9 Pages is static web hosting for files you already have on this server. Point it at a folder in NextExplorer, FileBrowser Quantum, or Nextcloud and it serves that folder as a website — one nginx process, one port and one address per site. A site can instead redirect: every request to its address is sent on to another URL.
+Start9 Pages is static web hosting for files you already have on this server. Point it at a folder in NextExplorer, FileBrowser Quantum, or Nextcloud, or on a StartOS shared volume, and it serves that folder as a website — one nginx process, one port and one address per site. A site can instead redirect: every request to its address is sent on to another URL.
 
 - **Upstream repo:** <https://github.com/Start9Labs/start9-pages-startos>
 - **Wrapper repo:** <https://github.com/Start9Labs/start9-pages-startos>
@@ -43,15 +43,15 @@ One image, built locally around nginx with Brotli.
 | Architectures | x86_64, aarch64                                    |
 | Command       | `nginx -c /data/nginx/nginx.conf -g 'daemon off;'` |
 
-| Subcontainer | Purpose                                   |
-| ------------ | ----------------------------------------- |
-| `primary`    | The nginx daemon — the one to `attach` to |
+| Subcontainer | Purpose                                                                                                           |
+| ------------ | ----------------------------------------------------------------------------------------------------------------- |
+| `primary`    | The nginx daemon — the one to `attach` to — and the `volumes` oneshot that mounts shared volumes before it starts |
 
 **The daemon is dynamic, and that is the point.** Adding, editing, or removing a site does not restart the service: the whole page list is read inside a reconciling daemon builder, so nginx is updated in place and the service stays running throughout.
 
 One nginx process serves every site — all the `listen` directives live in one config — so a single reconciled daemon is the right shape. Per-site daemons would mean one nginx container per site, each binding one port, for no correctness gain.
 
-What the reconciler reacts to is surfaced through hashed fields: dependency mounts ride in the subcontainer descriptor, and a SHA-256 of the effective nginx config rides in an environment variable. **nginx restarts exactly when the config it serves changes**, and not otherwise.
+What the reconciler reacts to is surfaced through hashed fields: dependency mounts ride in the subcontainer descriptor, a SHA-256 of the effective nginx config rides in an environment variable, and the granted shared volumes' ids and names ride in the `volumes` oneshot's `uses`. **nginx restarts exactly when the config it serves changes**, or when a shared volume is granted, revoked, renamed, changes access or goes on or offline, and not otherwise.
 
 **The config is written to the volume, not the container's root filesystem.** The daemon runs off a lazily-created subcontainer, so nothing can be written into its rootfs beforehand — instead both config files go to the `main` volume, which is also mounted in the container, and nginx is pointed at them explicitly.
 
@@ -65,6 +65,8 @@ One volume of its own, plus a read-only view of whichever source each site uses.
 
 **None of the website content is here.** Each site's files stay on the source service's own volume, mounted read-only into this container — FileBrowser Quantum's at `/mnt/filebrowser`, Nextcloud's user files (its `data` directory, not its configuration) at `/mnt/nextcloud/data`, NextExplorer's at `/mnt/nextexplorer`. This package serves them; it never copies them.
 
+**Every shared volume granted to Start9 Pages is mounted read-only at `/mnt/volumes/<volume name>`**, the path every package uses, whatever access the grant gives. Start9 Pages never writes to a shared volume: a read/write grant lets it do nothing a read-only grant doesn't. The `volumes` oneshot mounts them with `tryMountSharedVolume`, so an offline volume is skipped rather than failing the start, and links each mounted volume at `/mnt/volume-ids/<volume id>`. The nginx config reaches a volume through that link, by id: a volume's name can hold characters an nginx config cannot carry, and renaming a volume changes nothing in the config. A site's path on a volume is resolved from the volume's top level.
+
 ## File Models
 
 One model, holding the whole site list.
@@ -73,7 +75,7 @@ One model, holding the whole site list.
 | ------------ | ------ | ----------------------- | -------------------------- |
 | `store.json` | JSON   | Yes — `FileHelper.json` | The Manage Websites action |
 
-Each entry carries a port, a display name, whether CORS is on, and a source — a Nextcloud user and path, a FileBrowser Quantum or NextExplorer path, or a redirect's target URL with whether the path is kept and whether the redirect is permanent. That list drives everything: the interfaces published, the dependencies enabled, the mounts attached, and the nginx config generated.
+Each entry carries a port, a display name, whether CORS is on, and a source — a Nextcloud user and path, a FileBrowser Quantum or NextExplorer path, a shared volume's id and a path on it, or a redirect's target URL with whether the path is kept and whether the redirect is permanent. That list drives everything: the interfaces published, the dependencies enabled, the mounts attached, and the nginx config generated.
 
 **The nginx config is generated, never edited.** Both files are rewritten from the site list on every reconcile, so a hand edit is replaced the next time anything changes.
 
@@ -97,6 +99,8 @@ Three, all optional, defined in `startos/dependencies.ts`, and each enabled only
 
 Every source volume is mounted **read-only**: this package can serve those files but never modify them.
 
+Shared volumes are not dependencies: StartOS grants them to Start9 Pages under its Shared Volumes, and nothing here is enabled or disabled by using one.
+
 A site's path is resolved from the root of the source's own volume. For FileBrowser Quantum that root is what its UI shows; for Nextcloud the package prefixes `data/<user>/files/`; for NextExplorer the root is the directory whose subdirectories the UI lists under Locations, so the path starts with the location name — `Files/...` for the default location.
 
 ## Network Access and Interfaces
@@ -113,9 +117,9 @@ None are masked. A fresh install with no sites publishes nothing at all.
 
 ## Installation and First-Run Flow
 
-Install starts nginx with no sites and raises a `critical` task: add your first website, with its files already in NextExplorer, FileBrowser Quantum or Nextcloud.
+Install starts nginx with no sites and raises a `critical` task: add your first website, with its files already in NextExplorer, FileBrowser Quantum, Nextcloud or a shared volume.
 
-Before that is useful, the content has to exist somewhere this package can read — a folder in FileBrowser Quantum, Nextcloud, or NextExplorer with an `index.html` in it. Those are separate services the user installs themselves. Then Manage Websites points a port at that folder.
+Before that is useful, the content has to exist somewhere this package can read — a folder in FileBrowser Quantum, Nextcloud, or NextExplorer, or on a shared volume granted to Start9 Pages, with an `index.html` in it. Those are separate services the user installs themselves, or storage the user creates and grants in StartOS. Then Manage Websites points a port at that folder.
 
 The task is checked on every start, so removing every site brings it back.
 
@@ -134,6 +138,7 @@ Add, edit, and remove the sites this package serves.
 - **CORS is per site**, off unless you turn it on. Turn it on only for a site whose assets are meant to be fetched from another origin.
 - **Each site needs its own port**, and that port is what its address is built from.
 - **The Source field marks each source service that isn't installed** with "(not installed)", and preselects the first installed one in the order NextExplorer, FileBrowser Quantum, Nextcloud; with none installed, nothing is preselected. Saving a site whose source isn't installed is allowed: its health check says so until the service is installed.
+- **Shared volume lists the volumes granted to Start9 Pages** by name, read-only and read/write alike, and stores the chosen volume's id. A site on a volume that was since revoked keeps its id and is listed as "A volume no longer shared", so the rest of the list can still be saved. With no volume granted and none in use, Shared volume is disabled. When no source service is installed and a volume is granted, Shared volume is preselected.
 - **Folder paths, Nextcloud account names and redirect targets are checked on save**, from `start-cli` as well as the form. A path may use letters, digits, spaces, `_`, `.`, `-` and `/`, and an account name the characters Nextcloud allows in one; a target must start with `http://` or `https://` and may not contain whitespace, `"`, `$`, `\`, braces or `;`. Anything else is refused.
 
 ## Tasks
@@ -150,10 +155,13 @@ Checked on every init rather than only at install. `critical` because with no si
 
 "Hosting", plus one check per folder site.
 
-| Check         | Displayed         | Method                                         |
-| ------------- | ----------------- | ---------------------------------------------- |
-| `primary`     | "Hosting"         | Port 80 is listening                           |
-| `site-<port>` | "Website: <name>" | Walks the site's source and folder, every 30 s |
+| Check            | Displayed         | Method                                         |
+| ---------------- | ----------------- | ---------------------------------------------- |
+| `primary`        | "Hosting"         | Port 80 is listening                           |
+| `site-<port>`    | "Website: <name>" | Walks the site's source and folder, every 30 s |
+| `shared-volumes` | "Shared Volumes"  | Once per start, while any volume is granted    |
+
+**"Shared Volumes" names the volumes mounted, or the ones that were not available** when nginx started. An unavailable volume does not stop nginx: its sites answer 404 until it is back, which restarts nginx with it mounted.
 
 The port checked is the catch-all block's, not any site's, so "Hosting" reports that nginx came up rather than that a given site works. A failure means nginx rejected the generated config, and the service logs name the directive.
 
@@ -161,7 +169,7 @@ The port checked is the catch-all block's, not any site's, so "Hosting" reports 
 
 **Each site's check reports the first thing wrong, in this order**, with the path as entered in Manage Websites:
 
-1. The source service isn't installed.
+1. The source service isn't installed, Start9 Pages no longer has access to the site's shared volume, or that volume is not available.
 2. Nextcloud has no account by that name. It lists the accounts that have files.
 3. A folder on the path is missing. It names the missing folder, lists the folders beside it (NextExplorer's first segment is its location, so there it lists the locations), and suggests a name that differs only in case.
 4. The path is a file, not a folder.
@@ -178,7 +186,7 @@ The port checked is the catch-all block's, not any site's, so "Hosting" reports 
 The `main` volume is copied wholesale — `sdk.Backups.ofVolumes('main')`. No dump step and nothing excluded.
 
 - **Included:** `store.json` with the site list, and the generated nginx config.
-- **Not included: none of the website content.** Those files belong to FileBrowser Quantum, Nextcloud, or NextExplorer, and are in _their_ backups. A restore of this package alone gives you the site definitions pointing at folders that may not exist.
+- **Not included: none of the website content.** Those files belong to FileBrowser Quantum, Nextcloud, or NextExplorer, and are in _their_ backups. A shared volume is never in a service's backup; StartOS backs it up as an item of its own. A restored volume is a new copy with a new id and no grants, so a site on it needs the volume granted and chosen again in Manage Websites. A restore of this package alone gives you the site definitions pointing at folders that may not exist.
 - **Restore:** the sites and their ports come back, and the config is regenerated on the first start. Restore the source services alongside it, or the sites will serve nothing.
 
 ## Limitations and Differences
@@ -186,10 +194,11 @@ The `main` volume is copied wholesale — `sdk.Backups.ofVolumes('main')`. No du
 1. **Static files only.** There is no scripting, no database, and no server-side anything — nginx serves what is in the folder.
 2. **Content is never copied.** A site is a read-only view of another service's folder, and disappears if that folder does.
 3. **The website content is not in this package's backup.**
-4. **Sources are limited to FileBrowser Quantum, Nextcloud, and NextExplorer**, besides redirects.
-5. **The generated nginx config is not editable** — it is rewritten on every reconcile.
-6. **Each site needs a distinct port**, chosen when you add it.
-7. **No riscv64 build.** x86_64 and aarch64 only.
+4. **Sources are limited to FileBrowser Quantum, Nextcloud, NextExplorer and shared volumes**, besides redirects.
+5. **Shared volumes need StartOS 0.4.3**, which this package requires.
+6. **The generated nginx config is not editable** — it is rewritten on every reconcile.
+7. **Each site needs a distinct port**, chosen when you add it.
+8. **No riscv64 build.** x86_64 and aarch64 only.
 
 ---
 
@@ -213,6 +222,7 @@ dependencies: # all optional, each enabled only while a site uses it; all mounte
   - filebrowser # exists, >=#quantum:2.0.2-stable:3
   - nextcloud # exists, >=33.0.6:1
   - nextexplorer # exists, >=2.2.7:0
+shared_volumes: true # each grant mounted read-only at /mnt/volumes/<name>; nginx reads it via /mnt/volume-ids/<id>
 interfaces: {} # one ui interface per configured site, on that site's port
 actions:
   - manage
@@ -220,5 +230,6 @@ tasks:
   - { action: manage, severity: critical } # re-raises whenever no site exists
 health_checks:
   - primary # displayed "Hosting"; the catch-all block's port
-  - site-<port> # one per folder site, displayed "Website: <name>"; names what is missing: the source service, the account, a folder, or the index.html
+  - site-<port> # one per folder site, displayed "Website: <name>"; names what is missing: the source service or shared volume, the account, a folder, or the index.html
+  - shared-volumes # while any volume is granted, displayed "Shared Volumes"; names the mounted and the unavailable volumes
 ```

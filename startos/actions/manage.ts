@@ -82,13 +82,28 @@ export const inputSpec = InputSpec.of({
                 ? sourceNames[id]
                 : i18n('${name} (not installed)', { name: sourceNames[id] })
 
+            const grants = await sdk.getSharedVolumes(effects).once()
+            const revoked = (
+              (await storeJson.read((s) => s.pages).once()) ?? []
+            )
+              .flatMap((p) =>
+                p.source.selection === 'volume' ? [p.source.value.volume] : [],
+              )
+              .filter((id) => !grants.some((v) => v.id === id))
+            const volumes: Record<string, string> = Object.fromEntries([
+              ...grants.map((v) => [v.id, v.name]),
+              ...revoked.map((id) => [id, i18n('A volume no longer shared')]),
+            ])
+
             return {
               name: i18n('Source'),
-              default: sources.find((id) => installed[id]) ?? null,
+              default:
+                sources.find((id) => installed[id]) ??
+                (grants.length ? 'volume' : null),
               description: i18n(
-                "Where this website's files are stored. NextExplorer, FileBrowser Quantum and Nextcloud are separate services: install the one you choose and upload the website's files to it before you add the website here. Start9 Pages serves the files from there, read-only, and never copies them.\n- NextExplorer: a folder in one of its locations\n- FileBrowser Quantum: a folder in its file storage\n- Nextcloud: a folder in one Nextcloud user's files\n- Redirect: no files; every request is sent on to another URL",
+                "Where this website's files are stored. NextExplorer, FileBrowser Quantum and Nextcloud are separate services: install the one you choose and upload the website's files to it before you add the website here. A shared volume is storage you create in StartOS and give Start9 Pages access to under Shared Volumes. Start9 Pages serves the files from there, read-only, and never copies them.\n- NextExplorer: a folder in one of its locations\n- FileBrowser Quantum: a folder in its file storage\n- Nextcloud: a folder in one Nextcloud user's files\n- Shared volume: a folder on a shared volume Start9 Pages has access to\n- Redirect: no files; every request is sent on to another URL",
               ),
-              disabled: false,
+              disabled: Object.keys(volumes).length ? false : ['volume'],
               variants: Variants.of({
                 nextexplorer: {
                   name: name('nextexplorer'),
@@ -129,6 +144,27 @@ export const inputSpec = InputSpec.of({
                     path: folderLocation(
                       i18n(
                         "The folder that holds the website's index.html, as a path inside that user's Nextcloud files. If the folder has no index.html or index.htm, visitors see a list of its files.",
+                      ),
+                      'e.g. websites/marketing-site',
+                    ),
+                  }),
+                },
+                volume: {
+                  name: grants.length
+                    ? i18n('Shared volume')
+                    : i18n('Shared volume (none shared with Start9 Pages)'),
+                  spec: InputSpec.of({
+                    volume: Value.select({
+                      name: i18n('Shared Volume'),
+                      description: i18n(
+                        'The shared volume that holds the website. Give Start9 Pages access to a volume under Shared Volumes in StartOS; read-only access is enough.',
+                      ),
+                      default: grants[0]?.id ?? null,
+                      values: volumes,
+                    }),
+                    path: folderLocation(
+                      i18n(
+                        "The folder that holds the website's index.html, as a path from the top of the shared volume. If the folder has no index.html or index.htm, visitors see a list of its files.",
                       ),
                       'e.g. websites/marketing-site',
                     ),
