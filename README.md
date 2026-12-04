@@ -102,7 +102,7 @@ Every source volume is mounted **read-only**: this package can serve those files
 
 Shared volumes are not dependencies: StartOS grants them to Start9 Pages under its Shared Volumes, and nothing here is enabled or disabled by using one.
 
-A site's path is resolved from the root of the source's own volume. For FileBrowser Quantum that root is what its UI shows; for Nextcloud the package prefixes `data/<user>/files/`; for NextExplorer the root is the directory whose subdirectories the UI lists under Locations, so the path starts with the location name — `Files/...` for the default location.
+A site's path is resolved from the root of the source's own volume. For FileBrowser Quantum that root is the top of its `data` volume, not whatever folder its UI shows above it, and Pages never rewrites a path to match the UI; for Nextcloud the package prefixes `data/<user>/files/`; for NextExplorer the root is the directory whose subdirectories the UI lists under Locations, so the path starts with the location name — `Files/...` for the default location.
 
 ## Network Access and Interfaces
 
