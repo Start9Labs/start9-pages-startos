@@ -1,7 +1,8 @@
 import { sdk } from '../sdk'
-import { storeJson } from '../fileModels/store.json'
+import { StoreConfig, storeJson } from '../fileModels/store.json'
 import { z } from '@start9labs/start-sdk'
 import { i18n } from '../i18n'
+import { serviceSourceNames } from '../utils'
 
 const { InputSpec, Value, List, Variants } = sdk
 
@@ -36,13 +37,19 @@ const folderLocation = (description: string, placeholder: string) =>
     patterns: [pathPattern],
   })
 
-const sources = ['nextexplorer', 'filebrowser', 'nextcloud'] as const
+type ServiceSourceId = keyof typeof serviceSourceNames
+const sources = Object.keys(serviceSourceNames) as ServiceSourceId[]
 
-const sourceNames = {
-  nextexplorer: i18n('NextExplorer'),
-  filebrowser: i18n('FileBrowser Quantum'),
-  nextcloud: i18n('Nextcloud'),
-}
+const readPages = async () => (await storeJson.read((s) => s.pages).once()) ?? []
+
+const volumeIdsByPort = (pages: StoreConfig['pages']) =>
+  new Map(
+    pages.flatMap(({ port, source }) =>
+      source.selection === 'volume'
+        ? [[port, source.value.volume] as const]
+        : [],
+    ),
+  )
 
 export const inputSpec = InputSpec.of({
   pages: Value.list(
@@ -76,23 +83,25 @@ export const inputSpec = InputSpec.of({
                     ] as const,
                 ),
               ),
-            ) as Record<(typeof sources)[number], boolean>
-            const name = (id: (typeof sources)[number]) =>
+            ) as Record<ServiceSourceId, boolean>
+            const name = (id: ServiceSourceId) =>
               installed[id]
-                ? sourceNames[id]
-                : i18n('${name} (not installed)', { name: sourceNames[id] })
+                ? serviceSourceNames[id]
+                : i18n('${name} (not installed)', {
+                    name: serviceSourceNames[id],
+                  })
 
             const grants = await sdk.getSharedVolumes(effects).once()
-            const revoked = (
-              (await storeJson.read((s) => s.pages).once()) ?? []
-            )
-              .flatMap((p) =>
-                p.source.selection === 'volume' ? [p.source.value.volume] : [],
-              )
-              .filter((id) => !grants.some((v) => v.id === id))
+            const grantIds = new Set(grants.map(({ id }) => id))
+            const savedIds = new Set(volumeIdsByPort(await readPages()).values())
+            const revoked = [...savedIds].filter((id) => !grantIds.has(id))
+            // StartOS maps select labels back to IDs; labels must be unique.
             const volumes: Record<string, string> = Object.fromEntries([
-              ...grants.map((v) => [v.id, v.name]),
-              ...revoked.map((id) => [id, i18n('A volume no longer shared')]),
+              ...grants.map(({ id, name }) => [id, `"${name}"`]),
+              ...revoked.map((id) => [
+                id,
+                `(${i18n('A volume no longer shared')}, ${id})`,
+              ]),
             ])
 
             return {
@@ -154,14 +163,15 @@ export const inputSpec = InputSpec.of({
                     ? i18n('Shared volume')
                     : i18n('Shared volume (none shared with Start9 Pages)'),
                   spec: InputSpec.of({
-                    volume: Value.select({
+                    volume: Value.dynamicSelect(() => ({
                       name: i18n('Shared Volume'),
                       description: i18n(
                         'The shared volume that holds the website. Give Start9 Pages access to a volume under Shared Volumes in StartOS; read-only access is enough.',
                       ),
                       default: grants[0]?.id ?? null,
                       values: volumes,
-                    }),
+                      disabled: revoked,
+                    })),
                     path: folderLocation(
                       i18n(
                         "The folder that holds the website's index.html, as a path from the top of the shared volume. If the folder has no index.html or index.htm, visitors see a list of its files.",
@@ -234,9 +244,7 @@ export const manage = sdk.Action.withInput(
   inputSpec,
 
   // optionally pre-fill the input form
-  async ({ effects }) => ({
-    pages: (await storeJson.read((s) => s.pages).once()) || [],
-  }),
+  async () => ({ pages: await readPages() }),
 
   // the execution function
   async ({ effects, input }) => {
@@ -251,6 +259,23 @@ export const manage = sdk.Action.withInput(
           'Every website needs a name and every field of its source filled in',
         ),
       )
+    }
+
+    if (input.pages.some(({ source }) => source.selection === 'volume')) {
+      const grants = await sdk.getSharedVolumes(effects).once()
+      const grantIds = new Set(grants.map(({ id }) => id))
+      const saved = volumeIdsByPort(await readPages())
+      // Only an existing site may keep a revoked source ID.
+      if (
+        input.pages.some(
+          ({ port, source }) =>
+            source.selection === 'volume' &&
+            !grantIds.has(source.value.volume) &&
+            (port === null || saved.get(port) !== source.value.volume),
+        )
+      ) {
+        throw new Error(i18n('Choose a volume shared with Start9 Pages.'))
+      }
     }
 
     const usedPorts = new Set(

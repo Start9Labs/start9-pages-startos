@@ -51,7 +51,7 @@ One image, built locally around nginx with Brotli.
 
 One nginx process serves every site — all the `listen` directives live in one config — so a single reconciled daemon is the right shape. Per-site daemons would mean one nginx container per site, each binding one port, for no correctness gain.
 
-What the reconciler reacts to is surfaced through hashed fields: dependency mounts ride in the subcontainer descriptor, a SHA-256 of the effective nginx config rides in an environment variable, and the granted shared volumes' ids and names ride in the `volumes` oneshot's `uses`. **nginx restarts exactly when the config it serves changes**, or when a shared volume is granted, revoked, renamed, changes access or goes on or offline, and not otherwise.
+The reconciler restarts nginx when its config or dependency mounts change, or a shared-volume grant changes. The nginx config hash rides in `exec.env.CONF_HASH` and the grants' ids and names ride in the `volumes` oneshot's `uses`. Catalog invalidations also refresh containers that attempted a shared-volume mount, even if the ids and names did not change.
 
 **The config is written to the volume, not the container's root filesystem.** The daemon runs off a lazily-created subcontainer, so nothing can be written into its rootfs beforehand — instead both config files go to the `main` volume, which is also mounted in the container, and nginx is pointed at them explicitly.
 
@@ -65,7 +65,7 @@ One volume of its own, plus a read-only view of whichever source each site uses.
 
 **None of the website content is here.** Each site's files stay on the source service's own volume, mounted read-only into this container — FileBrowser Quantum's at `/mnt/filebrowser`, Nextcloud's user files (its `data` directory, not its configuration) at `/mnt/nextcloud/data`, NextExplorer's at `/mnt/nextexplorer`. This package serves them; it never copies them.
 
-**Every shared volume granted to Start9 Pages is mounted read-only at `/mnt/volumes/<volume name>`**, the path every package uses, whatever access the grant gives. Start9 Pages never writes to a shared volume: a read/write grant lets it do nothing a read-only grant doesn't. The `volumes` oneshot mounts them with `tryMountSharedVolume`, so an offline volume is skipped rather than failing the start, and links each mounted volume at `/mnt/volume-ids/<volume id>`. The nginx config reaches a volume through that link, by id: a volume's name can hold characters an nginx config cannot carry, and renaming a volume changes nothing in the config. A site's path on a volume is resolved from the volume's top level.
+**Start9 Pages mounts shared volumes read-only at `/mnt/volumes/<volume name>`**, whatever access the grant gives. A read/write grant lets it do nothing a read-only grant doesn't. The `volumes` oneshot uses `tryMountSharedVolume` to skip an offline volume without failing the start. It also skips names longer than the Linux mountpoint's 255-byte component limit. nginx and the site checks reach mounted volumes at `/mnt/volume-ids/<volume id>`: the stable link keeps volume names out of the nginx config. A site's path is relative to the volume's top level.
 
 ## File Models
 
@@ -137,8 +137,8 @@ Add, edit, and remove the sites this package serves.
 - **Removing a site removes its interface and its address.** The files themselves are untouched, since they live on the source service.
 - **CORS is per site**, off unless you turn it on. Turn it on only for a site whose assets are meant to be fetched from another origin.
 - **Each site needs its own port**, and that port is what its address is built from.
-- **The Source field marks each source service that isn't installed** with "(not installed)", and preselects the first installed one in the order NextExplorer, FileBrowser Quantum, Nextcloud; with none installed, nothing is preselected. Saving a site whose source isn't installed is allowed: its health check says so until the service is installed.
-- **Shared volume lists the volumes granted to Start9 Pages** by name, read-only and read/write alike, and stores the chosen volume's id. A site on a volume that was since revoked keeps its id and is listed as "A volume no longer shared", so the rest of the list can still be saved. With no volume granted and none in use, Shared volume is disabled. When no source service is installed and a volume is granted, Shared volume is preselected.
+- **The Source field marks each source service that isn't installed** with "(not installed)" and preselects the first installed one in the order NextExplorer, FileBrowser Quantum, Nextcloud. Saving a site whose source isn't installed is allowed: its health check says so until the service is installed.
+- **Shared volume lists the volumes granted to Start9 Pages** by name and stores the chosen volume's id. Only a site already configured with a revoked volume can keep that selection. Its option shows the id and "A volume no longer shared". With no volumes granted or retained, Shared volume is disabled. When no source service is installed and a volume is granted, Shared volume is preselected.
 - **Folder paths, Nextcloud account names and redirect targets are checked on save**, from `start-cli` as well as the form. A path may use letters, digits, spaces, `_`, `.`, `-` and `/`, and an account name the characters Nextcloud allows in one; a target must start with `http://` or `https://` and may not contain whitespace, `"`, `$`, `\`, braces or `;`. Anything else is refused.
 
 ## Tasks
@@ -159,17 +159,17 @@ Checked on every init rather than only at install. `critical` because with no si
 | ---------------- | ----------------- | ---------------------------------------------- |
 | `primary`        | "Hosting"         | Port 80 is listening                           |
 | `site-<port>`    | "Website: <name>" | Walks the site's source and folder, every 30 s |
-| `shared-volumes` | "Shared Volumes"  | Once per start, while any volume is granted    |
+| `shared-volumes` | "Shared Volumes"  | Reports the mount results once per nginx start |
 
-**"Shared Volumes" names the volumes mounted, or the ones that were not available** when nginx started. An unavailable volume does not stop nginx: its sites answer 404 until it is back, which restarts nginx with it mounted.
+**"Shared Volumes" names which volumes mounted and which did not.** An unavailable volume does not stop nginx: its sites answer 404 until it is back. If a volume's name is too long, shorten it in StartOS. Revoking the final grant marks the check disabled until the next grant or a full service restart.
 
 The port checked is the catch-all block's, not any site's, so "Hosting" reports that nginx came up rather than that a given site works. A failure means nginx rejected the generated config, and the service logs name the directive.
 
 **A source service that isn't installed is not mounted**, so nginx still starts and serves every other site; that site answers 404 until the service is installed, which re-mounts it without a restart.
 
-**Each site's check reports the first thing wrong, in this order**, with the path as entered in Manage Websites:
+**Each site's check probes as the nginx worker user** and reports the first problem, with the path as entered in Manage Websites:
 
-1. The source service isn't installed, Start9 Pages no longer has access to the site's shared volume, or that volume is not available.
+1. The source service isn't installed, Start9 Pages no longer has access to the site's shared volume, or that volume could not be mounted.
 2. Nextcloud has no account by that name. It lists the accounts that have files.
 3. A folder on the path is missing. It names the missing folder, lists the folders beside it (NextExplorer's first segment is its location, so there it lists the locations), and suggests a name that differs only in case.
 4. The path is a file, not a folder.
@@ -231,5 +231,5 @@ tasks:
 health_checks:
   - primary # displayed "Hosting"; the catch-all block's port
   - site-<port> # one per folder site, displayed "Website: <name>"; names what is missing: the source service or shared volume, the account, a folder, or the index.html
-  - shared-volumes # while any volume is granted, displayed "Shared Volumes"; names the mounted and the unavailable volumes
+  - shared-volumes # displayed "Shared Volumes"; names mount outcomes and goes disabled after the last grant is revoked
 ```

@@ -66,6 +66,10 @@ export default {
     68: 'Volúmenes compartidos',
     69: 'No disponibles: ${names}',
     70: 'Montados en solo lectura: ${names}',
+    71: 'Elija un volumen compartido con Start9 Pages.',
+    72: 'No hay volúmenes compartidos con Start9 Pages.',
+    73: 'Nombre demasiado largo para montar el volumen: ${names}. Acórtelo en StartOS.',
+    74: 'Start9 Pages no puede leer "${file}" en "${path}" de ${source}.',
   },
   de_DE: {
     0: 'Start9 Pages wird gestartet...',
@@ -132,6 +136,10 @@ export default {
     68: 'Geteilte Volumes',
     69: 'Nicht verfügbar: ${names}',
     70: 'Schreibgeschützt eingebunden: ${names}',
+    71: 'Wählen Sie ein Volume, auf das Start9 Pages Zugriff hat.',
+    72: 'Keine Volumes für Start9 Pages freigegeben.',
+    73: 'Name zu lang zum Einbinden: ${names}. Kürzen Sie ihn in StartOS.',
+    74: 'Start9 Pages kann "${file}" in "${path}" von ${source} nicht lesen.',
   },
   pl_PL: {
     0: 'Uruchamianie Start9 Pages...',
@@ -198,6 +206,10 @@ export default {
     68: 'Woluminy współdzielone',
     69: 'Niedostępne: ${names}',
     70: 'Zamontowane tylko do odczytu: ${names}',
+    71: 'Wybierz wolumin udostępniony Start9 Pages.',
+    72: 'Start9 Pages nie ma dostępu do żadnego woluminu współdzielonego.',
+    73: 'Nazwa za długa do zamontowania: ${names}. Skróć ją w StartOS.',
+    74: 'Start9 Pages nie może odczytać pliku "${file}" w "${path}" ze źródła ${source}.',
   },
   fr_FR: {
     0: 'Démarrage de Start9 Pages...',
@@ -264,5 +276,9 @@ export default {
     68: 'Volumes partagés',
     69: 'Indisponibles : ${names}',
     70: 'Montés en lecture seule : ${names}',
+    71: 'Choisissez un volume partagé avec Start9 Pages.',
+    72: 'Aucun volume n’est partagé avec Start9 Pages.',
+    73: 'Nom trop long pour le montage : ${names}. Raccourcissez-le dans StartOS.',
+    74: 'Start9 Pages ne peut pas lire « ${file} » dans « ${path} » de ${source}.',
   },
 } satisfies Record<string, LangDict>

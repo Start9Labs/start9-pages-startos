@@ -65,6 +65,10 @@ const dict = {
   'Shared Volumes': 68,
   'Not available: ${names}': 69,
   'Mounted read-only: ${names}': 70,
+  'Choose a volume shared with Start9 Pages.': 71,
+  'No shared volumes granted.': 72,
+  'Name too long to mount: ${names}. Shorten in StartOS.': 73,
+  'Start9 Pages cannot read "${file}" in "${path}" from ${source}.': 74,
 } as const
 
 export type I18nKey = keyof typeof dict

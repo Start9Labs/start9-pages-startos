@@ -63,7 +63,7 @@ A shared volume is storage you create in StartOS — on the server, an external 
 
 **Start9 Pages only reads a shared volume.** Even with read/write access it never changes, adds, or deletes anything on it.
 
-Renaming the volume in StartOS needs no change here: the site follows it. If Start9 Pages loses access to the volume, the site stops loading and its health check says so; give access again, or choose another Source. If the volume is offline, for example an external drive that is unplugged, the site comes back once the volume does. The **Shared Volumes** health check lists the volumes Start9 Pages can read and any that are not available.
+Renaming the volume in StartOS needs no change here: the site follows it. If Start9 Pages loses access, the site keeps its settings but stops loading. Give access again, or choose another Source. If a volume is offline, the site comes back once the volume does. **Shared Volumes** lists which volumes mounted and which did not. If a name is too long to mount, shorten it in StartOS. After the last grant is revoked, the check says no volumes are granted.
 
 ### Editing or removing a site
 
@@ -77,7 +77,7 @@ Ports start at 8000 and increment as you add sites. Once assigned, a site keeps 
 
 ### When a site doesn't load
 
-Each site you add gets its own health check on the service page, named **Website: <name>**. When something is wrong it says what and how to fix it: the source service isn't installed, Start9 Pages has no access to the shared volume or it is offline, the Nextcloud account or a folder on the path doesn't exist (with the names that do), the folder is empty, or the site's `index.html` is missing or sits in a subfolder (with the Folder Location to use instead).
+Each site you add gets its own health check on the service page, named **Website: <name>**. It reports an uninstalled source service, a revoked or unmounted shared volume, or a missing Nextcloud account or folder. It also reports an empty folder or a home page that Start9 Pages can't read or finds in a subfolder.
 
 ## Limitations
 

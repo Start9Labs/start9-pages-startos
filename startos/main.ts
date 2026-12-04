@@ -7,9 +7,17 @@ import { SubContainer, T } from '@start9labs/start-sdk'
 import { StoreConfig, storeJson } from './fileModels/store.json'
 import { i18n } from './i18n'
 import { sdk } from './sdk'
+import { serviceSourceNames } from './utils'
+
+const nginxUser = 'nginx'
+const indexNames = ['index.html', 'index.htm']
 
 export const main = sdk.setupMain(async ({ effects }) => {
   console.info(i18n('Starting Start9 Pages...'))
+
+  // A health check can restart without rebuilding the serving container.
+  let serving: { folder: FolderProbe; volumes: Map<string, Volume> } | undefined
+  let hadSharedVolumes = false
 
   // Reactive nginx daemon: the stored `pages` list is read INSIDE the builder,
   // where `constRetry` drives a reconcile rather than firing `effects.restart()`
@@ -25,6 +33,7 @@ export const main = sdk.setupMain(async ({ effects }) => {
   return sdk.Daemons.dynamic(effects, async ({ effects }) => {
     const pages = (await storeJson.read((s) => s.pages).const(effects)) || []
     const grants = await sdk.getSharedVolumes(effects).const()
+    hadSharedVolumes ||= grants.length > 0
 
     // ========================
     // Handle dependency mounts
@@ -124,7 +133,7 @@ export const main = sdk.setupMain(async ({ effects }) => {
     server_name _;
     absolute_redirect off;
     root "${rootOf(source)}";
-    index index.html index.htm;${corsHeaders}
+    index ${indexNames.join(' ')};${corsHeaders}
     error_page 404 /404.html;
     error_page 418 = @range_request;
     location / {
@@ -140,7 +149,7 @@ export const main = sdk.setupMain(async ({ effects }) => {
         brotli off;
         brotli_static off;
         # Index files resolve here: an index redirect would re-enter location / with error_page spent.
-        try_files $uri $uri.html \${uri}index.html \${uri}index.htm $uri/ =404;
+        try_files $uri $uri.html ${indexNames.map((name) => `\${uri}${name}`).join(' ')} $uri/ =404;
         autoindex on;
     }
 }`
@@ -179,19 +188,23 @@ export const main = sdk.setupMain(async ({ effects }) => {
           fn: async (sub) => {
             const volumes = new Map<string, Volume>()
             await fs.mkdir(await sub.subpath(volumeLinks), { recursive: true })
-            for (const grant of grants) {
+            for (const { id, name } of grants) {
+              const link = await sub.subpath(volumeLink(id))
+              await fs.rm(link, { force: true })
+              if (Buffer.byteLength(name) > mountpointNameMaxBytes) {
+                volumes.set(id, { name, state: 'name-too-long' })
+                continue
+              }
+              const mountpoint = volumePath(name)
               const outcome = await sub.tryMountSharedVolume({
-                id: grant.id,
-                mountpoint: volumePath(grant.name),
+                id,
+                mountpoint,
                 readonly: true,
               })
-              const mounted = outcome.kind !== 'unavailable'
-              if (mounted)
-                await fs.symlink(
-                  volumePath(grant.name),
-                  await sub.subpath(volumeLink(grant.id)),
-                )
-              volumes.set(grant.id, { name: grant.name, mounted })
+              const state =
+                outcome.kind === 'unavailable' ? 'unavailable' : 'mounted'
+              if (state === 'mounted') await fs.symlink(mountpoint, link)
+              volumes.set(id, { name, state })
             }
             serving = { folder: new FolderProbe(sub), volumes }
             return null
@@ -240,11 +253,15 @@ export const main = sdk.setupMain(async ({ effects }) => {
         return i18n(
           'Start9 Pages no longer has access to the shared volume this website is served from. Give it access under Shared Volumes in StartOS, or choose a different Source in Manage Websites.',
         )
-      if (!volume.mounted)
+      if (volume.state === 'unavailable')
         return i18n(
           'The shared volume ${name} is not available. The website is served again once it is.',
           { name: volume.name },
         )
+      if (volume.state === 'name-too-long')
+        return i18n('Name too long to mount: ${names}. Shorten in StartOS.', {
+          names: volume.name,
+        })
       return null
     }
 
@@ -277,37 +294,17 @@ export const main = sdk.setupMain(async ({ effects }) => {
         requires: ['primary'],
       })
     }
-    return all.addHealthCheck('shared-volumes', () =>
-      grants.length
-        ? {
-            ready: {
-              display: i18n('Shared Volumes'),
-              gracePeriod: 0,
-              trigger: sdk.trigger.onceTrigger,
-              fn: () => {
-                const { volumes } = serving!
-                const offline = [...volumes.values()].filter((v) => !v.mounted)
-                return offline.length
-                  ? {
-                      result: 'failure' as const,
-                      message: i18n('Not available: ${names}', {
-                        names: offline.map((v) => v.name).join(', '),
-                      }),
-                    }
-                  : {
-                      result: 'success' as const,
-                      message: i18n('Mounted read-only: ${names}', {
-                        names: [...volumes.values()]
-                          .map((v) => v.name)
-                          .join(', '),
-                      }),
-                    }
-              },
-            },
-            requires: ['primary'],
-          }
-        : null,
-    )
+    // Dropping the check leaves its last published result on the service page.
+    if (!hadSharedVolumes) return all
+    return all.addHealthCheck('shared-volumes', {
+      ready: {
+        display: i18n('Shared Volumes'),
+        gracePeriod: 0,
+        trigger: sdk.trigger.onceTrigger,
+        fn: () => sharedVolumeHealth(serving!.volumes),
+      },
+      requires: ['primary'],
+    })
   })
 })
 
@@ -317,17 +314,44 @@ const isInstalled = (effects: T.Effects, id: ServiceSource['selection']) =>
 const sourceName = (source: FolderSource, volumes: Map<string, Volume>) =>
   source.selection === 'volume'
     ? (volumes.get(source.value.volume)?.name ?? source.value.volume)
-    : {
-        filebrowser: i18n('FileBrowser Quantum'),
-        nextcloud: i18n('Nextcloud'),
-        nextexplorer: i18n('NextExplorer'),
-      }[source.selection]
+    : serviceSourceNames[source.selection]
+
+function sharedVolumeHealth(volumes: ReadonlyMap<string, Volume>) {
+  if (!volumes.size)
+    return {
+      result: 'disabled' as const,
+      message: i18n('No shared volumes granted.'),
+    }
+
+  const volumesList = [...volumes.values()]
+  const names = (state: Volume['state']) =>
+    volumesList
+      .filter((v) => v.state === state)
+      .map((v) => v.name)
+      .join(', ')
+  const mounted = names('mounted')
+  const unavailable = names('unavailable')
+  const invalid = names('name-too-long')
+  return {
+    result: unavailable || invalid ? ('failure' as const) : ('success' as const),
+    message: [
+      mounted && i18n('Mounted read-only: ${names}', { names: mounted }),
+      unavailable && i18n('Not available: ${names}', { names: unavailable }),
+      invalid &&
+        i18n('Name too long to mount: ${names}. Shorten in StartOS.', {
+          names: invalid,
+        }),
+    ]
+      .filter(Boolean)
+      .join('; '),
+  }
+}
 
 class FolderProbe {
   constructor(private readonly sub: { exec: SubContainer<any>['exec'] }) {}
 
   private async run(cmd: string[], answers: (number | null)[]) {
-    const res = await this.sub.exec(cmd)
+    const res = await this.sub.exec(cmd, { user: nginxUser })
     if (!answers.includes(res.exitCode))
       throw new Error(
         `${cmd.join(' ')} exited ${res.exitCode ?? res.exitSignal}: ${String(res.stderr).trim()}`,
@@ -339,38 +363,35 @@ class FolderProbe {
     return (await this.run(cmd, [0, 1])).exitCode === 0
   }
 
-  private async lines(cmd: string[]) {
-    return String((await this.run(cmd, [0])).stdout)
-      .split('\n')
+  private async findIn(path: string, query: string[]) {
+    const { stdout } = await this.run(
+      ['find', '-H', path, ...query, '-print0'],
+      [0],
+    )
+    return String(stdout)
+      .split('\0')
       .filter(Boolean)
+      .map((p) => p.slice(path.length + 1))
       .sort()
   }
 
   isDir = (path: string) => this.ok(['test', '-d', path])
   exists = (path: string) => this.ok(['test', '-e', path])
-  entries = (path: string) => this.lines(['ls', '-1A', path])
+  entries = (path: string) =>
+    this.findIn(path, ['-mindepth', '1', '-maxdepth', '1'])
+
+  async readableFile(path: string) {
+    return (await this.ok(['test', '-f', path])) && this.ok(['test', '-r', path])
+  }
 
   async folders(path: string) {
     return (
-      await this.lines([
-        'find',
-        path,
-        '-mindepth',
-        '1',
-        '-maxdepth',
-        '1',
-        '-type',
-        'd',
-      ])
-    )
-      .map((p) => p.slice(path.length + 1))
-      .filter((name) => !name.startsWith('.'))
+      await this.findIn(path, ['-mindepth', '1', '-maxdepth', '1', '-type', 'd'])
+    ).filter((name) => !name.startsWith('.'))
   }
 
   async nestedIndex(path: string) {
-    const found = await this.lines([
-      'find',
-      path,
+    const found = await this.findIn(path, [
       '-mindepth',
       '2',
       '-maxdepth',
@@ -378,23 +399,17 @@ class FolderProbe {
       '-type',
       'f',
       '(',
-      '-name',
-      'index.html',
-      '-o',
-      '-name',
-      'index.htm',
+      ...indexNames.flatMap((name, i) =>
+        i ? ['-o', '-name', name] : ['-name', name],
+      ),
       ')',
     ])
-    return found
-      .map((p) => p.slice(path.length + 1))
-      .sort((a, b) => a.split('/').length - b.split('/').length)[0]
+    return found.sort((a, b) => a.split('/').length - b.split('/').length)[0]
   }
 
   async nextcloudAccounts() {
     return (
-      await this.lines([
-        'find',
-        `${mountpoints.nextcloud}/data`,
+      await this.findIn(`${mountpoints.nextcloud}/data`, [
         '-mindepth',
         '2',
         '-maxdepth',
@@ -404,7 +419,7 @@ class FolderProbe {
         '-name',
         'files',
       ])
-    ).map((p) => p.split('/').slice(-2)[0])
+    ).map((p) => p.split('/')[0])
   }
 }
 
@@ -427,10 +442,11 @@ async function diagnose(
 ): Promise<{ result: 'success' | 'failure'; message: string }> {
   const name = sourceName(source, volumes)
   const failure = (message: string) => ({ result: 'failure' as const, message })
+  const base = sourceBase(source)
 
   if (source.selection === 'nextcloud') {
     const user = source.value.user
-    if (!(await folder.isDir(`${mountpoints.nextcloud}/data/${user}/files`)))
+    if (!(await folder.isDir(base)))
       return failure(
         i18n(
           'Nextcloud has no account named "${user}". Accounts on this server: ${accounts}. In Manage Websites, enter the account name, not the display name.',
@@ -439,12 +455,6 @@ async function diagnose(
       )
   }
 
-  const base =
-    source.selection === 'nextcloud'
-      ? `${mountpoints.nextcloud}/data/${source.value.user}/files`
-      : source.selection === 'volume'
-        ? volumePath(volumes.get(source.value.volume)!.name)
-        : mountpoints[source.selection]
   const segments = source.value.path
     .split('/')
     .filter((s) => s !== '' && s !== '.')
@@ -517,13 +527,25 @@ async function diagnose(
       ),
     )
 
-  if (entries.includes('index.html') || entries.includes('index.htm'))
+  const index = indexNames.find((file) => entries.includes(file))
+  if (index) {
+    if (!(await folder.readableFile(`${dir}/${index}`)))
+      return failure(
+        i18n('Start9 Pages cannot read "${file}" in "${path}" from ${source}.', {
+          file: index,
+          path,
+          source: name,
+        }),
+      )
     return {
       result: 'success',
       message: i18n('Serving "${path}" from ${source}', { path, source: name }),
     }
+  }
 
-  const miscased = entries.find((e) => /^index\.html?$/i.test(e))
+  const miscased = entries.find((name) =>
+    indexNames.includes(name.toLowerCase()),
+  )
   if (miscased)
     return failure(
       i18n(
@@ -558,16 +580,17 @@ const mountpoints = {
   nextexplorer: '/mnt/nextexplorer',
 }
 
-// Every granted volume is mounted here under its name, as in every package that takes shared volumes.
+const mountpointNameMaxBytes = 255
+// Every package mounts a shared volume under its name here.
 const volumePath = (name: string) => `/mnt/volumes/${name}`
-// nginx reaches a volume by id: a volume's name can hold characters nginx rejects.
+// A volume name can contain characters nginx rejects.
 const volumeLinks = '/mnt/volume-ids'
 const volumeLink = (id: string) => `${volumeLinks}/${id}`
 
-type Volume = { name: string; mounted: boolean }
-
-// What the running nginx container mounted; a health check can restart without it.
-let serving: { folder: FolderProbe; volumes: Map<string, Volume> } | null = null
+type Volume = {
+  name: string
+  state: 'mounted' | 'unavailable' | 'name-too-long'
+}
 
 type Page = StoreConfig['pages'][number]
 type FolderSource = Exclude<Page['source'], { selection: 'redirect' }>
@@ -576,14 +599,17 @@ type ServiceSource = Exclude<FolderSource, { selection: 'volume' }>
 const hasFolder = (page: Page): page is Page & { source: FolderSource } =>
   page.source.selection !== 'redirect'
 
-const rootOf = (source: FolderSource) =>
+const sourceBase = (source: FolderSource) =>
   source.selection === 'nextcloud'
-    ? `${mountpoints.nextcloud}/data/${source.value.user}/files/${source.value.path}`
+    ? `${mountpoints.nextcloud}/data/${source.value.user}/files`
     : source.selection === 'volume'
-      ? `${volumeLink(source.value.volume)}/${source.value.path}`
-      : `${mountpoints[source.selection]}/${source.value.path}`
+      ? volumeLink(source.value.volume)
+      : mountpoints[source.selection]
 
-const nginxFile = `user  nginx;
+const rootOf = (source: FolderSource) =>
+  `${sourceBase(source)}/${source.value.path}`
+
+const nginxFile = `user  ${nginxUser};
 worker_processes  auto;
 include /etc/nginx/modules/*.conf;
 
