@@ -69,7 +69,7 @@ export default {
     71: 'Elija un volumen compartido con Start9 Pages.',
     72: 'No hay volúmenes compartidos con Start9 Pages.',
     74: 'Start9 Pages no puede leer "${file}" en "${path}" de ${source}.',
-    75: '"${link}" en ${source} es un enlace. Start9 Pages solo sirve carpetas y archivos reales: establezca Ubicación de la carpeta en la carpeta a la que apunta el enlace o sustituya el enlace por los archivos.',
+    75: '"${link}" en ${source} es un enlace simbólico. Sustitúyalo por una carpeta o un archivo real.',
   },
   de_DE: {
     0: 'Start9 Pages wird gestartet...',
@@ -139,7 +139,7 @@ export default {
     71: 'Wählen Sie ein Volume, auf das Start9 Pages Zugriff hat.',
     72: 'Keine Volumes für Start9 Pages freigegeben.',
     74: 'Start9 Pages kann "${file}" in "${path}" von ${source} nicht lesen.',
-    75: '"${link}" in ${source} ist ein Link. Start9 Pages liefert nur echte Ordner und Dateien aus: Setzen Sie den Ordnerpfad auf den Ordner, auf den der Link zeigt, oder ersetzen Sie den Link durch die Dateien.',
+    75: '"${link}" in ${source} ist ein symbolischer Link. Ersetzen Sie ihn durch einen echten Ordner oder eine echte Datei.',
   },
   pl_PL: {
     0: 'Uruchamianie Start9 Pages...',
@@ -209,7 +209,7 @@ export default {
     71: 'Wybierz wolumin udostępniony Start9 Pages.',
     72: 'Start9 Pages nie ma dostępu do żadnego woluminu współdzielonego.',
     74: 'Start9 Pages nie może odczytać pliku "${file}" w "${path}" ze źródła ${source}.',
-    75: '"${link}" w ${source} to dowiązanie. Start9 Pages serwuje tylko prawdziwe foldery i pliki: ustaw Lokalizację folderu na folder, na który wskazuje dowiązanie, albo zastąp dowiązanie plikami.',
+    75: '„${link}” w ${source} to dowiązanie symboliczne. Zastąp je zwykłym folderem lub plikiem.',
   },
   fr_FR: {
     0: 'Démarrage de Start9 Pages...',
@@ -279,6 +279,6 @@ export default {
     71: 'Choisissez un volume partagé avec Start9 Pages.',
     72: 'Aucun volume n’est partagé avec Start9 Pages.',
     74: 'Start9 Pages ne peut pas lire « ${file} » dans « ${path} » de ${source}.',
-    75: '« ${link} » dans ${source} est un lien. Start9 Pages ne sert que de vrais dossiers et fichiers : définissez l’Emplacement du dossier sur le dossier vers lequel pointe le lien, ou remplacez le lien par les fichiers.',
+    75: '« ${link} » dans ${source} est un lien symbolique. Remplacez-le par un vrai dossier ou fichier.',
   },
 } satisfies Record<string, LangDict>

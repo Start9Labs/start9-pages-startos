@@ -6,7 +6,7 @@ import { SubContainer, T } from '@start9labs/start-sdk'
 import { StoreConfig, storeJson } from './fileModels/store.json'
 import { i18n } from './i18n'
 import { sdk } from './sdk'
-import { serviceSourceNames } from './utils'
+import { protectSiteMount, serviceSourceNames } from './utils'
 
 const nginxUser = 'nginx'
 const indexNames = ['index.html', 'index.htm']
@@ -69,7 +69,7 @@ export const main = sdk.setupMain(async ({ effects }) => {
         dependencyId: 'nextcloud',
         volumeId: 'nextcloud',
         subpath: 'data',
-        mountpoint: `${mountpoints.nextcloud}/data`,
+        mountpoint: mountpoints.nextcloud,
         readonly: true,
       })
     }
@@ -132,8 +132,6 @@ export const main = sdk.setupMain(async ({ effects }) => {
     server_name _;
     absolute_redirect off;
     root "${rootOf(source)}";
-    # Visitors read only real files and folders beneath the source; links resolve nowhere.
-    disable_symlinks on from="${sourceBase(source)}";
     index ${indexNames.join(' ')};${corsHeaders}
     error_page 404 /404.html;
     error_page 418 = @range_request;
@@ -187,20 +185,30 @@ export const main = sdk.setupMain(async ({ effects }) => {
         subcontainer: primary,
         exec: {
           fn: async (sub) => {
+            for (const [source, mountpoint] of Object.entries(mountpoints)) {
+              if (installed[source as ServiceSource['selection']]) {
+                await protectSiteMount(await sub.subpath(mountpoint))
+              }
+            }
             const volumes = new Map<string, Volume>()
             for (const { id, name } of grants) {
+              const mountpoint = volumeMount(id)
               const outcome = await sub.tryMountSharedVolume({
                 id,
-                mountpoint: volumeMount(id),
+                mountpoint,
                 readonly: true,
               })
               const mounted = outcome.kind !== 'unavailable'
-              if (mounted && Buffer.byteLength(name) <= mountpointNameMaxBytes)
-                await sub.tryMountSharedVolume({
-                  id,
-                  mountpoint: volumePath(name),
-                  readonly: true,
-                })
+              if (mounted) {
+                await protectSiteMount(await sub.subpath(mountpoint))
+                if (Buffer.byteLength(name) <= mountpointNameMaxBytes) {
+                  await sub.tryMountSharedVolume({
+                    id,
+                    mountpoint: volumePath(name),
+                    readonly: true,
+                  })
+                }
+              }
               volumes.set(id, { name, mounted })
             }
             serving = { folder: new FolderProbe(sub), volumes }
@@ -352,7 +360,7 @@ class FolderProbe {
 
   private async findIn(path: string, query: string[]) {
     const { stdout } = await this.run(
-      ['find', '-H', path, ...query, '-print0'],
+      ['find', path, ...query, '-print0'],
       [0],
     )
     return String(stdout)
@@ -406,7 +414,7 @@ class FolderProbe {
 
   async nextcloudAccounts() {
     return (
-      await this.findIn(`${mountpoints.nextcloud}/data`, [
+      await this.findIn(mountpoints.nextcloud, [
         '-mindepth',
         '2',
         '-maxdepth',
@@ -439,6 +447,13 @@ async function diagnose(
 ): Promise<{ result: 'success' | 'failure'; message: string }> {
   const name = sourceName(source, volumes)
   const failure = (message: string) => ({ result: 'failure' as const, message })
+  const linked = (link: string) =>
+    failure(
+      i18n(
+        '"${link}" in ${source} is a symbolic link. Replace it with a real folder or file.',
+        { link, source: name },
+      ),
+    )
   const base = sourceBase(source)
 
   if (source.selection === 'nextcloud') {
@@ -461,12 +476,7 @@ async function diagnose(
   for (const [i, segment] of segments.entries()) {
     const next = `${dir}/${segment}`
     if (await folder.isLink(next))
-      return failure(
-        i18n(
-          '"${link}" in ${source} is a link. Start9 Pages serves only real folders and files: set Folder Location to the folder the link points to, or replace the link with the files.',
-          { link: segments.slice(0, i + 1).join('/'), source: name },
-        ),
-      )
+      return linked(segments.slice(0, i + 1).join('/'))
     if (await folder.isDir(next)) {
       dir = next
       continue
@@ -534,12 +544,7 @@ async function diagnose(
   const index = indexNames.find((file) => entries.includes(file))
   if (index) {
     if (await folder.isLink(`${dir}/${index}`))
-      return failure(
-        i18n(
-          '"${link}" in ${source} is a link. Start9 Pages serves only real folders and files: set Folder Location to the folder the link points to, or replace the link with the files.',
-          { link: [...segments, index].join('/'), source: name },
-        ),
-      )
+      return linked([...segments, index].join('/'))
     if (!(await folder.readableFile(`${dir}/${index}`)))
       return failure(
         i18n(
@@ -590,14 +595,14 @@ async function diagnose(
 
 const mountpoints = {
   filebrowser: '/mnt/filebrowser',
-  nextcloud: '/mnt/nextcloud',
+  nextcloud: '/mnt/nextcloud/data',
   nextexplorer: '/mnt/nextexplorer',
 }
 
 const mountpointNameMaxBytes = 255
-// Every package mounts a shared volume under its name here; Pages itself reads only `volumeMount`.
+// StartOS packages mount shared volumes under their names here.
 const volumePath = (name: string) => `/mnt/volumes/${name}`
-// A volume name can contain characters nginx rejects, and nginx's `disable_symlinks from=` needs a real directory with no link in its path.
+// A volume name can contain characters nginx rejects.
 const volumeMount = (id: string) => `/mnt/volume-ids/${id}`
 
 type Volume = { name: string; mounted: boolean }
@@ -611,7 +616,7 @@ const hasFolder = (page: Page): page is Page & { source: FolderSource } =>
 
 const sourceBase = (source: FolderSource) =>
   source.selection === 'nextcloud'
-    ? `${mountpoints.nextcloud}/data/${source.value.user}/files`
+    ? `${mountpoints.nextcloud}/${source.value.user}/files`
     : source.selection === 'volume'
       ? volumeMount(source.value.volume)
       : mountpoints[source.selection]

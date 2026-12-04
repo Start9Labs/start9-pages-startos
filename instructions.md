@@ -29,7 +29,7 @@ If the folder contains `index.html` or `index.htm`, that file is served at the r
 
 Pages can be flat files too: `about.html` is served at `/about` as well as `/about.html`. If both `about.html` and an `about` folder exist, `/about` serves `about.html`.
 
-Start9 Pages does not follow links (symlinks): a link in the site's folder answers 403, and a Folder Location that passes through a link serves nothing. Put the real files in the folder.
+Start9 Pages does not follow symbolic links. A directory listing may show the link's name, but visitors can't open its target. Use a real folder for Folder Location and put the files you want to publish inside it.
 
 If the folder contains `404.html`, that page is served whenever a visitor requests a path that doesn't exist. Sites without one fall back to nginx's stock 404 page.
 

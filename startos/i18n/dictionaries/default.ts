@@ -68,7 +68,7 @@ const dict = {
   'Choose a volume shared with Start9 Pages.': 71,
   'No shared volumes granted.': 72,
   'Start9 Pages cannot read "${file}" in "${path}" from ${source}.': 74,
-  '"${link}" in ${source} is a link. Start9 Pages serves only real folders and files: set Folder Location to the folder the link points to, or replace the link with the files.': 75,
+  '"${link}" in ${source} is a symbolic link. Replace it with a real folder or file.': 75,
 } as const
 
 export type I18nKey = keyof typeof dict

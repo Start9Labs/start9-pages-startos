@@ -65,7 +65,7 @@ One volume of its own, plus a read-only view of whichever source each site uses.
 
 **None of the website content is here.** Each site's files stay on the source service's own volume, mounted read-only into this container — FileBrowser Quantum's at `/mnt/filebrowser`, Nextcloud's user files (its `data` directory, not its configuration) at `/mnt/nextcloud/data`, NextExplorer's at `/mnt/nextexplorer`. This package serves them; it never copies them.
 
-**Start9 Pages mounts each shared volume read-only twice**, whatever access the grant gives: at `/mnt/volumes/<volume name>`, the path every package uses, and at `/mnt/volume-ids/<volume id>`, which is the one nginx and the site checks read. A read/write grant lets it do nothing a read-only grant doesn't. The `volumes` oneshot uses `tryMountSharedVolume` to skip an offline volume without failing the start. A name longer than Linux's 255-byte path component gets no name mount, which does not affect its sites. The id mount keeps volume names out of the nginx config, and is a real mount rather than a link because `disable_symlinks` (see below) serves nothing through a link. A site's path is relative to the volume's top level.
+**Start9 Pages mounts each shared volume read-only twice**, whatever access the grant gives: at `/mnt/volumes/<volume name>`, the path every package uses, and at `/mnt/volume-ids/<volume id>`, which nginx and the site checks read. The ID mount keeps user-defined volume names out of the nginx config. The `volumes` oneshot skips offline volumes. Names longer than Linux's 255-byte path component get no name mount, which does not affect their sites. A site's path is relative to the volume's top level.
 
 ## File Models
 
@@ -85,7 +85,7 @@ What the generated config does that is worth knowing:
 - **A redirect site is a single `return`** — `301`, or `302` when it is not permanent, to the target URL, with `$request_uri` appended when the path is kept (after any trailing `/` on the target is dropped). CORS has no effect on it, and it mounts nothing.
 - **A catch-all server block closes any connection that does not match a site**, silently, rather than serving something by accident.
 - **Turning CORS on re-states the security headers.** nginx's `add_header` replaces the inherited set for a server block rather than adding to it, so the CORS block repeats the frame, sniffing, referrer, and XSS headers it would otherwise drop.
-- **Links are not followed.** `disable_symlinks on`, from the source's top level, makes nginx refuse a link anywhere in a site's Folder Location or beneath it, so a site can only serve real files inside its own folder. A shared volume can be written by other services and devices; this is what keeps a link placed there from publishing files outside the site. A link answers 403, and the site's check names a link in the Folder Location or as the home page.
+- **Symbolic links are not followed.** Before nginx starts, `protectSiteMount` applies and verifies read-only and `nosymfollow` on each serving mount and its submounts. That keeps both static files and directory listings inside the site folder. Listings may show the link itself, not its target's metadata or contents. Site checks name a link in the Folder Location or as the home page.
 - **Byte-range requests bypass dynamic compression.** This preserves `206 Partial Content` responses for media seeking and resumable downloads, including file types normally compressed with gzip or Brotli.
 
 ## Dependencies
