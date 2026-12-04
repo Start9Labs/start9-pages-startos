@@ -1,5 +1,4 @@
 import { createHash } from 'crypto'
-import * as fs from 'fs/promises'
 import { manifest as FilebrowserManifest } from 'filebrowser-quantum-startos/startos/manifest'
 import { manifest as NextcloudManifest } from 'nextcloud-startos/startos/manifest'
 import { manifest as NextexplorerManifest } from 'nextexplorer-startos/startos/manifest'
@@ -133,6 +132,8 @@ export const main = sdk.setupMain(async ({ effects }) => {
     server_name _;
     absolute_redirect off;
     root "${rootOf(source)}";
+    # Visitors read only real files and folders beneath the source; links resolve nowhere.
+    disable_symlinks on from="${sourceBase(source)}";
     index ${indexNames.join(' ')};${corsHeaders}
     error_page 404 /404.html;
     error_page 418 = @range_request;
@@ -187,24 +188,20 @@ export const main = sdk.setupMain(async ({ effects }) => {
         exec: {
           fn: async (sub) => {
             const volumes = new Map<string, Volume>()
-            await fs.mkdir(await sub.subpath(volumeLinks), { recursive: true })
             for (const { id, name } of grants) {
-              const link = await sub.subpath(volumeLink(id))
-              await fs.rm(link, { force: true })
-              if (Buffer.byteLength(name) > mountpointNameMaxBytes) {
-                volumes.set(id, { name, state: 'name-too-long' })
-                continue
-              }
-              const mountpoint = volumePath(name)
               const outcome = await sub.tryMountSharedVolume({
                 id,
-                mountpoint,
+                mountpoint: volumeMount(id),
                 readonly: true,
               })
-              const state =
-                outcome.kind === 'unavailable' ? 'unavailable' : 'mounted'
-              if (state === 'mounted') await fs.symlink(mountpoint, link)
-              volumes.set(id, { name, state })
+              const mounted = outcome.kind !== 'unavailable'
+              if (mounted && Buffer.byteLength(name) <= mountpointNameMaxBytes)
+                await sub.tryMountSharedVolume({
+                  id,
+                  mountpoint: volumePath(name),
+                  readonly: true,
+                })
+              volumes.set(id, { name, mounted })
             }
             serving = { folder: new FolderProbe(sub), volumes }
             return null
@@ -253,15 +250,11 @@ export const main = sdk.setupMain(async ({ effects }) => {
         return i18n(
           'Start9 Pages no longer has access to the shared volume this website is served from. Give it access under Shared Volumes in StartOS, or choose a different Source in Manage Websites.',
         )
-      if (volume.state === 'unavailable')
+      if (!volume.mounted)
         return i18n(
           'The shared volume ${name} is not available. The website is served again once it is.',
           { name: volume.name },
         )
-      if (volume.state === 'name-too-long')
-        return i18n('Name too long to mount: ${names}. Shorten in StartOS.', {
-          names: volume.name,
-        })
       return null
     }
 
@@ -323,24 +316,18 @@ function sharedVolumeHealth(volumes: ReadonlyMap<string, Volume>) {
       message: i18n('No shared volumes granted.'),
     }
 
-  const volumesList = [...volumes.values()]
-  const names = (state: Volume['state']) =>
-    volumesList
-      .filter((v) => v.state === state)
+  const names = (mounted: boolean) =>
+    [...volumes.values()]
+      .filter((v) => v.mounted === mounted)
       .map((v) => v.name)
       .join(', ')
-  const mounted = names('mounted')
-  const unavailable = names('unavailable')
-  const invalid = names('name-too-long')
+  const mounted = names(true)
+  const unavailable = names(false)
   return {
-    result: unavailable || invalid ? ('failure' as const) : ('success' as const),
+    result: unavailable ? ('failure' as const) : ('success' as const),
     message: [
       mounted && i18n('Mounted read-only: ${names}', { names: mounted }),
       unavailable && i18n('Not available: ${names}', { names: unavailable }),
-      invalid &&
-        i18n('Name too long to mount: ${names}. Shorten in StartOS.', {
-          names: invalid,
-        }),
     ]
       .filter(Boolean)
       .join('; '),
@@ -376,17 +363,27 @@ class FolderProbe {
   }
 
   isDir = (path: string) => this.ok(['test', '-d', path])
+  isLink = (path: string) => this.ok(['test', '-L', path])
   exists = (path: string) => this.ok(['test', '-e', path])
   entries = (path: string) =>
     this.findIn(path, ['-mindepth', '1', '-maxdepth', '1'])
 
   async readableFile(path: string) {
-    return (await this.ok(['test', '-f', path])) && this.ok(['test', '-r', path])
+    return (
+      (await this.ok(['test', '-f', path])) && this.ok(['test', '-r', path])
+    )
   }
 
   async folders(path: string) {
     return (
-      await this.findIn(path, ['-mindepth', '1', '-maxdepth', '1', '-type', 'd'])
+      await this.findIn(path, [
+        '-mindepth',
+        '1',
+        '-maxdepth',
+        '1',
+        '-type',
+        'd',
+      ])
     ).filter((name) => !name.startsWith('.'))
   }
 
@@ -463,6 +460,13 @@ async function diagnose(
   let dir = base
   for (const [i, segment] of segments.entries()) {
     const next = `${dir}/${segment}`
+    if (await folder.isLink(next))
+      return failure(
+        i18n(
+          '"${link}" in ${source} is a link. Start9 Pages serves only real folders and files: set Folder Location to the folder the link points to, or replace the link with the files.',
+          { link: segments.slice(0, i + 1).join('/'), source: name },
+        ),
+      )
     if (await folder.isDir(next)) {
       dir = next
       continue
@@ -529,13 +533,23 @@ async function diagnose(
 
   const index = indexNames.find((file) => entries.includes(file))
   if (index) {
+    if (await folder.isLink(`${dir}/${index}`))
+      return failure(
+        i18n(
+          '"${link}" in ${source} is a link. Start9 Pages serves only real folders and files: set Folder Location to the folder the link points to, or replace the link with the files.',
+          { link: [...segments, index].join('/'), source: name },
+        ),
+      )
     if (!(await folder.readableFile(`${dir}/${index}`)))
       return failure(
-        i18n('Start9 Pages cannot read "${file}" in "${path}" from ${source}.', {
-          file: index,
-          path,
-          source: name,
-        }),
+        i18n(
+          'Start9 Pages cannot read "${file}" in "${path}" from ${source}.',
+          {
+            file: index,
+            path,
+            source: name,
+          },
+        ),
       )
     return {
       result: 'success',
@@ -581,16 +595,12 @@ const mountpoints = {
 }
 
 const mountpointNameMaxBytes = 255
-// Every package mounts a shared volume under its name here.
+// Every package mounts a shared volume under its name here; Pages itself reads only `volumeMount`.
 const volumePath = (name: string) => `/mnt/volumes/${name}`
-// A volume name can contain characters nginx rejects.
-const volumeLinks = '/mnt/volume-ids'
-const volumeLink = (id: string) => `${volumeLinks}/${id}`
+// A volume name can contain characters nginx rejects, and nginx's `disable_symlinks from=` needs a real directory with no link in its path.
+const volumeMount = (id: string) => `/mnt/volume-ids/${id}`
 
-type Volume = {
-  name: string
-  state: 'mounted' | 'unavailable' | 'name-too-long'
-}
+type Volume = { name: string; mounted: boolean }
 
 type Page = StoreConfig['pages'][number]
 type FolderSource = Exclude<Page['source'], { selection: 'redirect' }>
@@ -603,7 +613,7 @@ const sourceBase = (source: FolderSource) =>
   source.selection === 'nextcloud'
     ? `${mountpoints.nextcloud}/data/${source.value.user}/files`
     : source.selection === 'volume'
-      ? volumeLink(source.value.volume)
+      ? volumeMount(source.value.volume)
       : mountpoints[source.selection]
 
 const rootOf = (source: FolderSource) =>

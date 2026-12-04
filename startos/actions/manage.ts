@@ -40,7 +40,8 @@ const folderLocation = (description: string, placeholder: string) =>
 type ServiceSourceId = keyof typeof serviceSourceNames
 const sources = Object.keys(serviceSourceNames) as ServiceSourceId[]
 
-const readPages = async () => (await storeJson.read((s) => s.pages).once()) ?? []
+const readPages = async () =>
+  (await storeJson.read((s) => s.pages).once()) ?? []
 
 const volumeIdsByPort = (pages: StoreConfig['pages']) =>
   new Map(
@@ -93,7 +94,9 @@ export const inputSpec = InputSpec.of({
 
             const grants = await sdk.getSharedVolumes(effects).once()
             const grantIds = new Set(grants.map(({ id }) => id))
-            const savedIds = new Set(volumeIdsByPort(await readPages()).values())
+            const savedIds = new Set(
+              volumeIdsByPort(await readPages()).values(),
+            )
             const revoked = [...savedIds].filter((id) => !grantIds.has(id))
             // StartOS maps select labels back to IDs; labels must be unique.
             const volumes: Record<string, string> = Object.fromEntries([

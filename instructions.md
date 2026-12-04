@@ -29,6 +29,8 @@ If the folder contains `index.html` or `index.htm`, that file is served at the r
 
 Pages can be flat files too: `about.html` is served at `/about` as well as `/about.html`. If both `about.html` and an `about` folder exist, `/about` serves `about.html`.
 
+Start9 Pages does not follow links (symlinks): a link in the site's folder answers 403, and a Folder Location that passes through a link serves nothing. Put the real files in the folder.
+
 If the folder contains `404.html`, that page is served whenever a visitor requests a path that doesn't exist. Sites without one fall back to nginx's stock 404 page.
 
 You can host as many sites as you want by repeating the **Add** flow.
@@ -63,7 +65,7 @@ A shared volume is storage you create in StartOS — on the server, an external 
 
 **Start9 Pages only reads a shared volume.** Even with read/write access it never changes, adds, or deletes anything on it.
 
-Renaming the volume in StartOS needs no change here: the site follows it. If Start9 Pages loses access, the site keeps its settings but stops loading. Give access again, or choose another Source. If a volume is offline, the site comes back once the volume does. **Shared Volumes** lists which volumes mounted and which did not. If a name is too long to mount, shorten it in StartOS. After the last grant is revoked, the check says no volumes are granted.
+Renaming the volume in StartOS needs no change here: the site follows it. If Start9 Pages loses access, the site keeps its settings but stops loading. Give access again, or choose another Source. If a volume is offline, the site comes back once the volume does. **Shared Volumes** lists which volumes mounted and which did not. After the last grant is revoked, the check says no volumes are granted.
 
 ### Editing or removing a site
 

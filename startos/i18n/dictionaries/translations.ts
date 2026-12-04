@@ -68,8 +68,8 @@ export default {
     70: 'Montados en solo lectura: ${names}',
     71: 'Elija un volumen compartido con Start9 Pages.',
     72: 'No hay volúmenes compartidos con Start9 Pages.',
-    73: 'Nombre demasiado largo para montar el volumen: ${names}. Acórtelo en StartOS.',
     74: 'Start9 Pages no puede leer "${file}" en "${path}" de ${source}.',
+    75: '"${link}" en ${source} es un enlace. Start9 Pages solo sirve carpetas y archivos reales: establezca Ubicación de la carpeta en la carpeta a la que apunta el enlace o sustituya el enlace por los archivos.',
   },
   de_DE: {
     0: 'Start9 Pages wird gestartet...',
@@ -113,7 +113,7 @@ export default {
     45: 'keine',
     46: 'und ${count} weitere',
     47: 'Nextcloud hat kein Konto namens "${user}". Konten auf diesem Server: ${accounts}. Geben Sie unter Websites verwalten den Kontonamen ein, nicht den Anzeigenamen.',
-    48: '"${path}" in ${source} ist eine Datei, kein Ordner. Setzen Sie den Ordnerspeicherort auf den Ordner, der die Dateien der Website enthält.',
+    48: '"${path}" in ${source} ist eine Datei, kein Ordner. Setzen Sie den Ordnerpfad auf den Ordner, der die Dateien der Website enthält.',
     49: 'Meinten Sie "${match}"? Bei Ordnernamen wird zwischen Groß- und Kleinschreibung unterschieden.',
     50: 'NextExplorer hat keinen Speicherort namens "${location}". Seine Speicherorte: ${found}. Beginnen Sie den Ordnerspeicherort mit dem Namen des Speicherorts, z. B. Files/websites/my-site.',
     51: '"${path}" wurde in ${source} nicht gefunden: "${parent}" hat keinen Ordner "${folder}". Seine Ordner: ${found}. Legen Sie den Ordner in ${source} an und laden Sie die Dateien der Website hinein, oder korrigieren Sie den Ordnerspeicherort unter Websites verwalten.',
@@ -138,8 +138,8 @@ export default {
     70: 'Schreibgeschützt eingebunden: ${names}',
     71: 'Wählen Sie ein Volume, auf das Start9 Pages Zugriff hat.',
     72: 'Keine Volumes für Start9 Pages freigegeben.',
-    73: 'Name zu lang zum Einbinden: ${names}. Kürzen Sie ihn in StartOS.',
     74: 'Start9 Pages kann "${file}" in "${path}" von ${source} nicht lesen.',
+    75: '"${link}" in ${source} ist ein Link. Start9 Pages liefert nur echte Ordner und Dateien aus: Setzen Sie den Ordnerpfad auf den Ordner, auf den der Link zeigt, oder ersetzen Sie den Link durch die Dateien.',
   },
   pl_PL: {
     0: 'Uruchamianie Start9 Pages...',
@@ -208,8 +208,8 @@ export default {
     70: 'Zamontowane tylko do odczytu: ${names}',
     71: 'Wybierz wolumin udostępniony Start9 Pages.',
     72: 'Start9 Pages nie ma dostępu do żadnego woluminu współdzielonego.',
-    73: 'Nazwa za długa do zamontowania: ${names}. Skróć ją w StartOS.',
     74: 'Start9 Pages nie może odczytać pliku "${file}" w "${path}" ze źródła ${source}.',
+    75: '"${link}" w ${source} to dowiązanie. Start9 Pages serwuje tylko prawdziwe foldery i pliki: ustaw Lokalizację folderu na folder, na który wskazuje dowiązanie, albo zastąp dowiązanie plikami.',
   },
   fr_FR: {
     0: 'Démarrage de Start9 Pages...',
@@ -278,7 +278,7 @@ export default {
     70: 'Montés en lecture seule : ${names}',
     71: 'Choisissez un volume partagé avec Start9 Pages.',
     72: 'Aucun volume n’est partagé avec Start9 Pages.',
-    73: 'Nom trop long pour le montage : ${names}. Raccourcissez-le dans StartOS.',
     74: 'Start9 Pages ne peut pas lire « ${file} » dans « ${path} » de ${source}.',
+    75: '« ${link} » dans ${source} est un lien. Start9 Pages ne sert que de vrais dossiers et fichiers : définissez l’Emplacement du dossier sur le dossier vers lequel pointe le lien, ou remplacez le lien par les fichiers.',
   },
 } satisfies Record<string, LangDict>
