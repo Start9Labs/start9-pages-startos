@@ -359,10 +359,7 @@ class FolderProbe {
   }
 
   private async findIn(path: string, query: string[]) {
-    const { stdout } = await this.run(
-      ['find', path, ...query, '-print0'],
-      [0],
-    )
+    const { stdout } = await this.run(['find', path, ...query, '-print0'], [0])
     return String(stdout)
       .split('\0')
       .filter(Boolean)
