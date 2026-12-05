@@ -532,8 +532,7 @@ async function diagnose(
   // Serving an index needs no directory read permission.
   for (const index of indexNames) {
     const file = `${dir}/${index}`
-    if (await folder.isLink(file))
-      return linked([...segments, index].join('/'))
+    if (await folder.isLink(file)) return linked([...segments, index].join('/'))
     if (await folder.readableFile(file))
       return {
         result: 'success',
