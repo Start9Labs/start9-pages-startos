@@ -529,20 +529,20 @@ async function diagnose(
     )
   }
 
-  const entries = await folder.entries(dir)
-  if (entries.length === 0)
-    return failure(
-      i18n(
-        'The folder "${path}" in ${source} is empty. Upload the website\'s files to it.',
-        { path, source: name },
-      ),
-    )
-
-  const index = indexNames.find((file) => entries.includes(file))
-  if (index) {
-    if (await folder.isLink(`${dir}/${index}`))
+  // Serving an index needs no directory read permission.
+  for (const index of indexNames) {
+    const file = `${dir}/${index}`
+    if (await folder.isLink(file))
       return linked([...segments, index].join('/'))
-    if (!(await folder.readableFile(`${dir}/${index}`)))
+    if (await folder.readableFile(file))
+      return {
+        result: 'success',
+        message: i18n('Serving "${path}" from ${source}', {
+          path,
+          source: name,
+        }),
+      }
+    if (await folder.exists(file))
       return failure(
         i18n(
           'Start9 Pages cannot read "${file}" in "${path}" from ${source}.',
@@ -553,11 +553,16 @@ async function diagnose(
           },
         ),
       )
-    return {
-      result: 'success',
-      message: i18n('Serving "${path}" from ${source}', { path, source: name }),
-    }
   }
+
+  const entries = await folder.entries(dir)
+  if (entries.length === 0)
+    return failure(
+      i18n(
+        'The folder "${path}" in ${source} is empty. Upload the website\'s files to it.',
+        { path, source: name },
+      ),
+    )
 
   const miscased = entries.find((name) =>
     indexNames.includes(name.toLowerCase()),
