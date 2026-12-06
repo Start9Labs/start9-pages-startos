@@ -11,6 +11,7 @@ export const manifest = setupManifest({
   marketingUrl: 'https://github.com/Start9Labs/start9-pages-startos',
   description: i18n.description,
   volumes: ['main'],
+  sharedVolumes: true,
   images: {
     pages: {
       source: {

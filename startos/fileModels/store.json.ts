@@ -28,6 +28,14 @@ const shape = z.looseObject({
           }),
         }),
         z.looseObject({
+          selection: z.literal('volume'),
+          value: z.looseObject({
+            // The shared volume's id; its name can change.
+            volume: z.string(),
+            path: z.string(),
+          }),
+        }),
+        z.looseObject({
           selection: z.literal('redirect'),
           value: z.looseObject({
             target: z.string(),
