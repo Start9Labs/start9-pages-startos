@@ -6,9 +6,17 @@ import { SubContainer, T } from '@start9labs/start-sdk'
 import { StoreConfig, storeJson } from './fileModels/store.json'
 import { i18n } from './i18n'
 import { sdk } from './sdk'
+import { protectSiteMount, serviceSourceNames } from './utils'
+
+const nginxUser = 'nginx'
+const indexNames = ['index.html', 'index.htm']
 
 export const main = sdk.setupMain(async ({ effects }) => {
   console.info(i18n('Starting Start9 Pages...'))
+
+  // A health check can restart without rebuilding the serving container.
+  let serving: { folder: FolderProbe; volumes: Map<string, Volume> } | undefined
+  let hadSharedVolumes = false
 
   // Reactive nginx daemon: the stored `pages` list is read INSIDE the builder,
   // where `constRetry` drives a reconcile rather than firing `effects.restart()`
@@ -23,19 +31,21 @@ export const main = sdk.setupMain(async ({ effects }) => {
   // add/remove/edit changes the config it serves.
   return sdk.Daemons.dynamic(effects, async ({ effects }) => {
     const pages = (await storeJson.read((s) => s.pages).const(effects)) || []
+    const grants = await sdk.getSharedVolumes(effects).const()
+    hadSharedVolumes ||= grants.length > 0
 
     // ========================
     // Handle dependency mounts
     // ========================
 
     let mounts = sdk.Mounts.of().mountVolume({
-      volumeId: 'main',
+      volume: sdk.volumes.main,
       subpath: null,
       mountpoint: '/data',
       readonly: false,
     })
 
-    const used = (source: FolderSource['selection']) =>
+    const used = (source: ServiceSource['selection']) =>
       pages.some((p) => p.source.selection === source)
     const installed = {
       filebrowser:
@@ -59,7 +69,7 @@ export const main = sdk.setupMain(async ({ effects }) => {
         dependencyId: 'nextcloud',
         volumeId: 'nextcloud',
         subpath: 'data',
-        mountpoint: `${mountpoints.nextcloud}/data`,
+        mountpoint: mountpoints.nextcloud,
         readonly: true,
       })
     }
@@ -122,7 +132,7 @@ export const main = sdk.setupMain(async ({ effects }) => {
     server_name _;
     absolute_redirect off;
     root "${rootOf(source)}";
-    index index.html index.htm;${corsHeaders}
+    index ${indexNames.join(' ')};${corsHeaders}
     error_page 404 /404.html;
     error_page 418 = @range_request;
     location / {
@@ -138,7 +148,7 @@ export const main = sdk.setupMain(async ({ effects }) => {
         brotli off;
         brotli_static off;
         # Index files resolve here: an index redirect would re-enter location / with error_page spent.
-        try_files $uri $uri.html \${uri}index.html \${uri}index.htm $uri/ =404;
+        try_files $uri $uri.html ${indexNames.map((name) => `\${uri}${name}`).join(' ')} $uri/ =404;
         autoindex on;
     }
 }`
@@ -170,24 +180,91 @@ export const main = sdk.setupMain(async ({ effects }) => {
       'primary',
     )
 
-    const daemons = sdk.Daemons.of(effects).addDaemon('primary', {
-      subcontainer: primary,
-      exec: {
-        command: ['nginx', '-c', '/data/nginx/nginx.conf', '-g', 'daemon off;'],
-        env: { CONF_HASH: confHash },
-      },
-      ready: {
-        display: i18n('Hosting'),
-        fn: () =>
-          sdk.healthCheck.checkPortListening(effects, 80, {
-            successMessage: i18n('Ready to serve web pages'),
-            errorMessage: i18n('Unavailable'),
-          }),
-      },
-      requires: [],
-    })
+    const daemons = sdk.Daemons.of(effects)
+      .addOneshot('volumes', {
+        subcontainer: primary,
+        exec: {
+          fn: async (sub) => {
+            for (const [source, mountpoint] of Object.entries(mountpoints)) {
+              if (installed[source as ServiceSource['selection']]) {
+                await protectSiteMount(await sub.subpath(mountpoint))
+              }
+            }
+            const volumes = new Map<string, Volume>()
+            for (const { id, name } of grants) {
+              const mountpoint = volumeMount(id)
+              const outcome = await sub.tryMountSharedVolume({
+                id,
+                mountpoint,
+                readonly: true,
+              })
+              const mounted = outcome.kind !== 'unavailable'
+              if (mounted) {
+                await protectSiteMount(await sub.subpath(mountpoint))
+                if (Buffer.byteLength(name) <= mountpointNameMaxBytes) {
+                  await sub.tryMountSharedVolume({
+                    id,
+                    mountpoint: volumePath(name),
+                    readonly: true,
+                  })
+                }
+              }
+              volumes.set(id, { name, mounted })
+            }
+            serving = { folder: new FolderProbe(sub), volumes }
+            return null
+          },
+        },
+        // A first grant leaves no shared mount for the reconciler to refresh.
+        uses: grants.map(({ id, name }) => [id, name]),
+        requires: [],
+      })
+      .addDaemon('primary', {
+        subcontainer: primary,
+        exec: {
+          command: [
+            'nginx',
+            '-c',
+            '/data/nginx/nginx.conf',
+            '-g',
+            'daemon off;',
+          ],
+          env: { CONF_HASH: confHash },
+        },
+        ready: {
+          display: i18n('Hosting'),
+          fn: () =>
+            sdk.healthCheck.checkPortListening(effects, 80, {
+              successMessage: i18n('Ready to serve web pages'),
+              errorMessage: i18n('Unavailable'),
+            }),
+        },
+        requires: ['volumes'],
+      })
 
-    const folder = new FolderProbe(primary)
+    const unreachable = (
+      source: FolderSource,
+      volumes: Map<string, Volume>,
+    ) => {
+      if (source.selection !== 'volume')
+        return installed[source.selection]
+          ? null
+          : i18n(
+              "${source} is not installed. Install it and upload this website's files to it, or choose a different Source in Manage Websites.",
+              { source: sourceName(source, volumes) },
+            )
+      const volume = volumes.get(source.value.volume)
+      if (!volume)
+        return i18n(
+          'Start9 Pages no longer has access to the shared volume this website is served from. Give it access under Shared Volumes in StartOS, or choose a different Source in Manage Websites.',
+        )
+      if (!volume.mounted)
+        return i18n(
+          'The shared volume ${name} is not available. The website is served again once it is.',
+          { name: volume.name },
+        )
+      return null
+    }
 
     let all: ReturnType<typeof daemons.addHealthCheck> = daemons
     for (const page of pages.filter(hasFolder)) {
@@ -195,52 +272,81 @@ export const main = sdk.setupMain(async ({ effects }) => {
         ready: {
           display: i18n('Website: ${name}', { name: page.name }),
           trigger: sdk.trigger.cooldownTrigger(30_000),
-          fn: () =>
-            installed[page.source.selection]
-              ? diagnose(folder, page.source).catch((e) => {
-                  console.error(e)
-                  return {
-                    result: 'failure' as const,
-                    message: i18n(
-                      'Could not check "${path}" in ${source}: ${error}',
-                      {
-                        path: page.source.value.path,
-                        source: sourceName(page.source),
-                        error: String(e?.message ?? e),
-                      },
-                    ),
-                  }
-                })
-              : {
-                  result: 'failure' as const,
-                  message: i18n(
-                    "${source} is not installed. Install it and upload this website's files to it, or choose a different Source in Manage Websites.",
-                    { source: sourceName(page.source) },
-                  ),
-                },
+          fn: async () => {
+            const { folder, volumes } = serving!
+            const problem = unreachable(page.source, volumes)
+            if (problem) return { result: 'failure' as const, message: problem }
+            return diagnose(folder, page.source, volumes).catch((e) => {
+              console.error(e)
+              return {
+                result: 'failure' as const,
+                message: i18n(
+                  'Could not check "${path}" in ${source}: ${error}',
+                  {
+                    path: page.source.value.path,
+                    source: sourceName(page.source, volumes),
+                    error: String(e?.message ?? e),
+                  },
+                ),
+              }
+            })
+          },
         },
         requires: ['primary'],
       })
     }
-    return all
+    // Dropping the check leaves its last published result on the service page.
+    if (!hadSharedVolumes) return all
+    return all.addHealthCheck('shared-volumes', {
+      ready: {
+        display: i18n('Shared Volumes'),
+        gracePeriod: 0,
+        trigger: sdk.trigger.onceTrigger,
+        fn: () => sharedVolumeHealth(serving!.volumes),
+      },
+      requires: ['primary'],
+    })
   })
 })
 
-const isInstalled = (effects: T.Effects, id: FolderSource['selection']) =>
+const isInstalled = (effects: T.Effects, id: ServiceSource['selection']) =>
   sdk.getServiceManifest(effects, id, (m) => m !== null).const()
 
-const sourceName = (source: FolderSource) =>
-  ({
-    filebrowser: i18n('FileBrowser Quantum'),
-    nextcloud: i18n('Nextcloud'),
-    nextexplorer: i18n('NextExplorer'),
-  })[source.selection]
+const sourceName = (source: FolderSource, volumes: Map<string, Volume>) =>
+  source.selection === 'volume'
+    ? (volumes.get(source.value.volume)?.name ?? source.value.volume)
+    : serviceSourceNames[source.selection]
+
+function sharedVolumeHealth(volumes: ReadonlyMap<string, Volume>) {
+  if (!volumes.size)
+    return {
+      result: 'disabled' as const,
+      message: i18n('No shared volumes granted.'),
+    }
+
+  const names = (mounted: boolean) =>
+    [...volumes.values()]
+      .filter((v) => v.mounted === mounted)
+      .map((v) => v.name)
+      .join(', ')
+  const mounted = names(true)
+  const unavailable = names(false)
+  return {
+    result: unavailable ? ('failure' as const) : ('success' as const),
+    message: [
+      mounted && i18n('Mounted read-only: ${names}', { names: mounted }),
+      unavailable && i18n('Not available: ${names}', { names: unavailable }),
+    ]
+      .filter(Boolean)
+      .join('; '),
+  }
+}
 
 class FolderProbe {
   constructor(private readonly sub: { exec: SubContainer<any>['exec'] }) {}
 
   private async run(cmd: string[], answers: (number | null)[]) {
-    const res = await this.sub.exec(cmd)
+    const res = await this.sub.exec(cmd, { user: nginxUser })
     if (!answers.includes(res.exitCode))
       throw new Error(
         `${cmd.join(' ')} exited ${res.exitCode ?? res.exitSignal}: ${String(res.stderr).trim()}`,
@@ -252,22 +358,30 @@ class FolderProbe {
     return (await this.run(cmd, [0, 1])).exitCode === 0
   }
 
-  private async lines(cmd: string[]) {
-    return String((await this.run(cmd, [0])).stdout)
-      .split('\n')
+  private async findIn(path: string, query: string[]) {
+    const { stdout } = await this.run(['find', path, ...query, '-print0'], [0])
+    return String(stdout)
+      .split('\0')
       .filter(Boolean)
+      .map((p) => p.slice(path.length + 1))
       .sort()
   }
 
   isDir = (path: string) => this.ok(['test', '-d', path])
+  isLink = (path: string) => this.ok(['test', '-L', path])
   exists = (path: string) => this.ok(['test', '-e', path])
-  entries = (path: string) => this.lines(['ls', '-1A', path])
+  entries = (path: string) =>
+    this.findIn(path, ['-mindepth', '1', '-maxdepth', '1'])
+
+  async readableFile(path: string) {
+    return (
+      (await this.ok(['test', '-f', path])) && this.ok(['test', '-r', path])
+    )
+  }
 
   async folders(path: string) {
     return (
-      await this.lines([
-        'find',
-        path,
+      await this.findIn(path, [
         '-mindepth',
         '1',
         '-maxdepth',
@@ -275,15 +389,11 @@ class FolderProbe {
         '-type',
         'd',
       ])
-    )
-      .map((p) => p.slice(path.length + 1))
-      .filter((name) => !name.startsWith('.'))
+    ).filter((name) => !name.startsWith('.'))
   }
 
   async nestedIndex(path: string) {
-    const found = await this.lines([
-      'find',
-      path,
+    const found = await this.findIn(path, [
       '-mindepth',
       '2',
       '-maxdepth',
@@ -291,23 +401,17 @@ class FolderProbe {
       '-type',
       'f',
       '(',
-      '-name',
-      'index.html',
-      '-o',
-      '-name',
-      'index.htm',
+      ...indexNames.flatMap((name, i) =>
+        i ? ['-o', '-name', name] : ['-name', name],
+      ),
       ')',
     ])
-    return found
-      .map((p) => p.slice(path.length + 1))
-      .sort((a, b) => a.split('/').length - b.split('/').length)[0]
+    return found.sort((a, b) => a.split('/').length - b.split('/').length)[0]
   }
 
   async nextcloudAccounts() {
     return (
-      await this.lines([
-        'find',
-        `${mountpoints.nextcloud}/data`,
+      await this.findIn(mountpoints.nextcloud, [
         '-mindepth',
         '2',
         '-maxdepth',
@@ -317,7 +421,7 @@ class FolderProbe {
         '-name',
         'files',
       ])
-    ).map((p) => p.split('/').slice(-2)[0])
+    ).map((p) => p.split('/')[0])
   }
 }
 
@@ -336,13 +440,22 @@ const shown = (names: string[]) =>
 async function diagnose(
   folder: FolderProbe,
   source: FolderSource,
+  volumes: Map<string, Volume>,
 ): Promise<{ result: 'success' | 'failure'; message: string }> {
-  const name = sourceName(source)
+  const name = sourceName(source, volumes)
   const failure = (message: string) => ({ result: 'failure' as const, message })
+  const linked = (link: string) =>
+    failure(
+      i18n(
+        '"${link}" in ${source} is a symbolic link. Replace it with a real folder or file.',
+        { link, source: name },
+      ),
+    )
+  const base = sourceBase(source)
 
   if (source.selection === 'nextcloud') {
     const user = source.value.user
-    if (!(await folder.isDir(`${mountpoints.nextcloud}/data/${user}/files`)))
+    if (!(await folder.isDir(base)))
       return failure(
         i18n(
           'Nextcloud has no account named "${user}". Accounts on this server: ${accounts}. In Manage Websites, enter the account name, not the display name.',
@@ -351,10 +464,6 @@ async function diagnose(
       )
   }
 
-  const base =
-    source.selection === 'nextcloud'
-      ? `${mountpoints.nextcloud}/data/${source.value.user}/files`
-      : mountpoints[source.selection]
   const segments = source.value.path
     .split('/')
     .filter((s) => s !== '' && s !== '.')
@@ -363,6 +472,8 @@ async function diagnose(
   let dir = base
   for (const [i, segment] of segments.entries()) {
     const next = `${dir}/${segment}`
+    if (await folder.isLink(next))
+      return linked(segments.slice(0, i + 1).join('/'))
     if (await folder.isDir(next)) {
       dir = next
       continue
@@ -418,6 +529,31 @@ async function diagnose(
     )
   }
 
+  // Serving an index needs no directory read permission.
+  for (const index of indexNames) {
+    const file = `${dir}/${index}`
+    if (await folder.isLink(file)) return linked([...segments, index].join('/'))
+    if (await folder.readableFile(file))
+      return {
+        result: 'success',
+        message: i18n('Serving "${path}" from ${source}', {
+          path,
+          source: name,
+        }),
+      }
+    if (await folder.exists(file))
+      return failure(
+        i18n(
+          'Start9 Pages cannot read "${file}" in "${path}" from ${source}.',
+          {
+            file: index,
+            path,
+            source: name,
+          },
+        ),
+      )
+  }
+
   const entries = await folder.entries(dir)
   if (entries.length === 0)
     return failure(
@@ -427,13 +563,9 @@ async function diagnose(
       ),
     )
 
-  if (entries.includes('index.html') || entries.includes('index.htm'))
-    return {
-      result: 'success',
-      message: i18n('Serving "${path}" from ${source}', { path, source: name }),
-    }
-
-  const miscased = entries.find((e) => /^index\.html?$/i.test(e))
+  const miscased = entries.find((name) =>
+    indexNames.includes(name.toLowerCase()),
+  )
   if (miscased)
     return failure(
       i18n(
@@ -464,22 +596,36 @@ async function diagnose(
 
 const mountpoints = {
   filebrowser: '/mnt/filebrowser',
-  nextcloud: '/mnt/nextcloud',
+  nextcloud: '/mnt/nextcloud/data',
   nextexplorer: '/mnt/nextexplorer',
 }
 
+const mountpointNameMaxBytes = 255
+// StartOS packages mount shared volumes under their names here.
+const volumePath = (name: string) => `/mnt/volumes/${name}`
+// A volume name can contain characters nginx rejects.
+const volumeMount = (id: string) => `/mnt/volume-ids/${id}`
+
+type Volume = { name: string; mounted: boolean }
+
 type Page = StoreConfig['pages'][number]
 type FolderSource = Exclude<Page['source'], { selection: 'redirect' }>
+type ServiceSource = Exclude<FolderSource, { selection: 'volume' }>
 
 const hasFolder = (page: Page): page is Page & { source: FolderSource } =>
   page.source.selection !== 'redirect'
 
-const rootOf = (source: FolderSource) =>
+const sourceBase = (source: FolderSource) =>
   source.selection === 'nextcloud'
-    ? `${mountpoints.nextcloud}/data/${source.value.user}/files/${source.value.path}`
-    : `${mountpoints[source.selection]}/${source.value.path}`
+    ? `${mountpoints.nextcloud}/${source.value.user}/files`
+    : source.selection === 'volume'
+      ? volumeMount(source.value.volume)
+      : mountpoints[source.selection]
 
-const nginxFile = `user  nginx;
+const rootOf = (source: FolderSource) =>
+  `${sourceBase(source)}/${source.value.path}`
+
+const nginxFile = `user  ${nginxUser};
 worker_processes  auto;
 include /etc/nginx/modules/*.conf;
 

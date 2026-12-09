@@ -9,7 +9,7 @@ export const taskCreateSite = sdk.setupOnInit(async (effects) => {
   if (!pages?.length) {
     await sdk.action.createOwnTask(effects, manage, 'critical', {
       reason: i18n(
-        'Add your first website! Upload its files to NextExplorer, FileBrowser Quantum or Nextcloud first, or choose Redirect.',
+        'Add your first website! Upload its files to NextExplorer, FileBrowser Quantum, Nextcloud or a shared volume first, or choose Redirect.',
       ),
     })
   }
